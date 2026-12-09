@@ -1,0 +1,82 @@
+name: Build Signed APK from ZIP
+
+on:
+  push:
+    paths:
+      - 'project.zip'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: فك الضغط
+        run: |
+          unzip -q project.zip -d app_src
+          if [ ! -f app_src/gradlew ] && [ ! -f app_src/pubspec.yaml ] && [ ! -f app_src/package.json ]; then
+            cd app_src/*/ && echo "SRC=$(pwd)" >> $GITHUB_ENV
+          else
+            echo "SRC=$(pwd)/app_src" >> $GITHUB_ENV
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Flutter (إن وُجد)
+        if: hashFiles('app_src/pubspec.yaml', 'app_src/*/pubspec.yaml') != ''
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: البناء (Release)
+        working-directory: ${{ env.SRC }}
+        run: |
+          if [ -f pubspec.yaml ]; then
+            flutter pub get
+            flutter build apk --release
+          elif [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleRelease --no-daemon
+          elif [ -f package.json ]; then
+            npm install
+            npx cap sync android
+            cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+          else
+            echo "نوع المشروع غير معروف" && exit 1
+          fi
+
+      - name: التوقيع
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+          keytool -list -v -keystore release.jks -storepass "$KEYSTORE_PASSWORD" | grep "Certificate chain length"
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          APK=$(find "$SRC" -name "*.apk" -path "*release*" | head -1)
+          echo "APK: $APK"
+          $BT/zipalign -f -p 4 "$APK" aligned.apk
+          $BT/apksigner sign \
+            --ks release.jks \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass pass:"$KEYSTORE_PASSWORD" \
+            --key-pass pass:"$KEY_PASSWORD" \
+            --out app-signed.apk aligned.apk
+          $BT/apksigner verify app-signed.apk
+          rm release.jks
+
+      - name: رفع الـ APK الموقّع
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-signed-apk
+          path: app-signed.apk
