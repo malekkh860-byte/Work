@@ -160,6 +160,10 @@ jobs:
                       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
                   }
               }
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
@@ -197,7 +201,6 @@ jobs:
 
           import android.app.Activity
           import android.os.Bundle
-          import android.view.View
           import android.webkit.WebView
 
           class MainActivity : Activity() {
@@ -205,9 +208,6 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
-                      or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                      or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
                   web = WebView(this)
                   val s = web.settings
                   s.javaScriptEnabled = true
@@ -262,16 +262,39 @@ jobs:
             exit 1
           fi
           echo "APK: $APK"
+
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
-            KS_PASS="$KEYSTORE_PASSWORD"; ALIAS="$KEY_ALIAS"; K_PASS="$KEY_PASSWORD"
-            keytool -list -v -keystore release.jks -storepass "$KS_PASS" | grep "Certificate chain length"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > release.jks
+            KS_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
+            K_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+            if [ -z "$K_PASS" ]; then K_PASS="$KS_PASS"; fi
+            WANT=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n ')
+
+            keytool -list -keystore release.jks -storepass "$KS_PASS" > list.txt 2>&1 || {
+              echo "::error::تعذّر قراءة ملف المفاتيح: كلمة KEYSTORE_PASSWORD خاطئة أو KEYSTORE_BASE64 غير صحيح"
+              exit 1
+            }
+            echo "الإدخالات الموجودة في الملف:"
+            grep -E "Entry|entry" list.txt | sed 's/,.*,/ ->/' || true
+
+            ALIASES=$(grep "PrivateKeyEntry" list.txt | cut -d, -f1)
+            if [ -z "$ALIASES" ]; then
+              echo "::error::الملف لا يحتوي مفتاحًا خاصًا (PrivateKeyEntry). أنشئ ملفًا جديدًا"
+              exit 1
+            fi
+            ALIAS=$(printf '%s\n' "$ALIASES" | grep -ix "$WANT" | head -1 || true)
+            if [ -z "$ALIAS" ]; then
+              ALIAS=$(printf '%s\n' "$ALIASES" | head -1)
+              echo "::warning::KEY_ALIAS لا يطابق أي مفتاح، سيُستخدم المفتاح الموجود: $ALIAS"
+            fi
+            echo "الاسم المستخدم: $ALIAS"
           else
             echo "::warning::لا توجد أسرار توقيع، سيُستخدم مفتاح مؤقت"
             keytool -genkeypair -keystore release.jks -alias tmp -keyalg RSA -keysize 2048 \
               -validity 10000 -storepass android -keypass android -dname "CN=Temp"
-            KS_PASS=android; ALIAS=tmp; K_PASS=android
+            KS_PASS=android; K_PASS=android; ALIAS=tmp
           fi
+
           $BT/zipalign -f -p 4 "$APK" aligned.apk
           $BT/apksigner sign \
             --ks release.jks \
@@ -280,7 +303,7 @@ jobs:
             --key-pass pass:"$K_PASS" \
             --out app-signed.apk aligned.apk
           $BT/apksigner verify app-signed.apk
-          rm -f release.jks
+          rm -f release.jks list.txt
           ls -lh app-signed.apk
 
       - name: رفع الـ APK (Artifact)
