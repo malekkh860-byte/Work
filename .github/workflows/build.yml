@@ -263,8 +263,14 @@ jobs:
           fi
           echo "APK: $APK"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > release.jks
+          REPO_KS=$(find . -maxdepth 4 \( -name "*.jks" -o -name "*.keystore" \) | head -1)
+          if [ -n "$KEYSTORE_BASE64" ] || [ -n "$REPO_KS" ]; then
+            if [ -n "$KEYSTORE_BASE64" ]; then
+              printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > release.jks
+            else
+              cp "$REPO_KS" release.jks
+              echo "تم استخدام المفتاح من المستودع: $REPO_KS"
+            fi
             KS_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
             K_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
             if [ -z "$K_PASS" ]; then K_PASS="$KS_PASS"; fi
@@ -289,7 +295,7 @@ jobs:
             fi
             echo "الاسم المستخدم: $ALIAS"
           else
-            echo "::warning::لا توجد أسرار توقيع، سيُستخدم مفتاح مؤقت"
+            echo "::warning::لا توجد أسرار توقيع ولا ملف مفتاح، سيُستخدم مفتاح مؤقت"
             keytool -genkeypair -keystore release.jks -alias tmp -keyalg RSA -keysize 2048 \
               -validity 10000 -storepass android -keypass android -dname "CN=Temp"
             KS_PASS=android; K_PASS=android; ALIAS=tmp
